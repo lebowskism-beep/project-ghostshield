@@ -40,16 +40,23 @@ jobs:
 
       # Plain-JVM tests (no JUnit; zero-dependency rule). Guarded:
       # skipped, not failed, if the runner image lacks kotlinc.
+      # Future-proof: compiles EVERY .kt under app/src/main/java
+      # plus tests via find, so new logic files are picked up
+      # automatically — no workflow edit needed when files are
+      # added. Only exclusions: MainActivity.kt and
+      # GhostShieldVpnService.kt and BootReceiver.kt (which
+      # references the service), the Android-framework-bound
+      # files (UI + VPN service) that need the generated R class;
+      # they are compile-verified by the Gradle build below.
       - name: Run JVM tests (if kotlinc available)
         run: |
           if command -v kotlinc > /dev/null; then
             mkdir -p /tmp/gs-test
             kotlinc -classpath "$ANDROID_HOME/platforms/android-34/android.jar" -d /tmp/gs-test \
-              app/src/main/java/com/projectghostshield/app/DnsPacket.kt \
-              app/src/main/java/com/projectghostshield/app/Models.kt \
-              app/src/main/java/com/projectghostshield/app/intel/Definitions.kt \
-              app/src/main/java/com/projectghostshield/app/intel/UpdateCheck.kt \
-              tests/GhostShieldJvmTest.kt
+              $(find app/src/main/java tests -name '*.kt' \
+                  ! -name 'MainActivity.kt' \
+                  ! -name 'GhostShieldVpnService.kt' \
+                  ! -name 'BootReceiver.kt' | sort)
             java -classpath "/tmp/gs-test:$ANDROID_HOME/platforms/android-34/android.jar:$(dirname $(readlink -f $(command -v kotlinc)))/../lib/kotlin-stdlib.jar" \
               com.projectghostshield.app.GhostShieldJvmTestKt
           else

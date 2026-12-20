@@ -723,7 +723,7 @@ class GhostShieldVpnService : VpnService() {
                     .setStyle(
                         Notification.BigTextStyle().bigText(text)
                     )
-                    .setSmallIcon(android.R.drawable.ic_lock_lock)
+                    .setSmallIcon(R.drawable.ic_notification)
                     .setContentIntent(openIntent)
                     .setAutoCancel(true)
                     .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -961,7 +961,7 @@ class GhostShieldVpnService : VpnService() {
             .setContentText(
                 "$blockedToday blocked today · local VPN, DNS only"
             )
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)

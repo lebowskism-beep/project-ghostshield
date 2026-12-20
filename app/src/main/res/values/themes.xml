@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Hacker-terminal theme: near-black green, phosphor accent. -->
     <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#0B1220</item>
-        <item name="android:statusBarColor">#0B1220</item>
-        <item name="android:navigationBarColor">#0B1220</item>
-        <item name="android:colorAccent">#38BDF8</item>
+        <item name="android:windowBackground">#030703</item>
+        <item name="android:statusBarColor">#030703</item>
+        <item name="android:navigationBarColor">#030703</item>
+        <item name="android:colorAccent">#00FF41</item>
+        <item name="android:textColorPrimary">#E6FFE9</item>
+        <item name="android:textColorSecondary">#A7E8B5</item>
+        <item name="android:fontFamily">monospace</item>
     </style>
 </resources>

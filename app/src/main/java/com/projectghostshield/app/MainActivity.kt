@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -58,6 +60,10 @@ class MainActivity : Activity() {
     private var updateCheckNote: String? = null
     private var updateReleaseUrl: String? = null
     private var scrollView: ScrollView? = null
+    /** Boot-sequence flourish shows once per process, static
+     *  (no animation — battery/reduced-motion friendly), and is
+     *  dismissible; it never blocks the on/off switch below it. */
+    private var bootShown = false
     /** Cached engine for the domain checker; rebuilding it per check
      *  re-reads up to ~300k domains from disk. Invalidated whenever
      *  the filter configuration or lists change. */
@@ -169,7 +175,16 @@ class MainActivity : Activity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(20), dp(16), dp(4))
-            addView(text("GhostShield", 26f, TEXT, bold = true))
+            addView(text("> GHOSTSHIELD_", 28f, ACCENT, bold = true))
+            addView(
+                text(
+                    "░▒▓ 01000111 01001000 01001111 01010011 01010100 ▓▒░",
+                    11f, DIM
+                ).apply {
+                    importantForAccessibility =
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+            )
             addView(
                 text(
                     "Blocks known tracker, ad, social-tracking and " +
@@ -183,18 +198,19 @@ class MainActivity : Activity() {
     private fun tabBar(): View {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(SURFACE)
+            background = panelDrawable()
             setPadding(dp(8), dp(8), dp(8), dp(12))
             for (candidate in Tab.values()) {
                 val button = Button(this@MainActivity).apply {
-                    text = candidate.name.lowercase()
-                        .replaceFirstChar { it.uppercase() }
+                    text = "[" + candidate.name + "]"
+                    typeface = Typeface.MONOSPACE
                     isAllCaps = false
                     setTextColor(
                         if (candidate == tab) ACCENT else MUTED
                     )
                     isSelected = candidate == tab
-                    contentDescription = text.toString() +
+                    contentDescription = candidate.name.lowercase()
+                        .replaceFirstChar { it.uppercase() } +
                         if (candidate == tab) " tab, selected" else " tab"
                     setBackgroundColor(Color.TRANSPARENT)
                     setOnClickListener {
@@ -215,25 +231,41 @@ class MainActivity : Activity() {
     // ----------------------------------------------------------------- home
 
     private fun renderHome(content: LinearLayout) {
+        if (!bootShown) {
+            val boot = card(content)
+            boot.addView(
+                text(
+                    "[BOOT] ghostshield v$APP_VERSION\n" +
+                        "[OK] filter engine loaded\n" +
+                        "[OK] automated recovery armed\n" +
+                        "[OK] no telemetry. no accounts. local only.",
+                    13f, ACCENT
+                )
+            )
+            boot.addView(button("Skip boot sequence") {
+                bootShown = true
+                render()
+            }, matchWidth(top = 8))
+        }
         val status = currentStatus()
         val stats = store.stats()
         val card = card(content)
 
         val (headline, detail) = when (status) {
-            VpnStatus.ON -> "Blocking is on" to
+            VpnStatus.ON -> "[OK] Blocking is on" to
                 (VpnState.note ?: "Filtering DNS on this phone.")
-            VpnStatus.STARTING -> "Starting…" to
+            VpnStatus.STARTING -> "[...] Starting…" to
                 "Setting up the local DNS filter."
-            VpnStatus.OFF -> "Blocking is off" to
+            VpnStatus.OFF -> "[OFF] Blocking is off" to
                 (store.lastStatusNote
                     ?: "Trackers and ads can reach this phone.")
-            VpnStatus.REVOKED -> "Blocking is off" to
+            VpnStatus.REVOKED -> "[OFF] Blocking is off" to
                 (VpnState.note ?: store.lastStatusNote
                     ?: "Another VPN took over.")
-            VpnStatus.ERROR -> "Blocking stopped" to
+            VpnStatus.ERROR -> "[ERR] Blocking stopped" to
                 (VpnState.note ?: store.lastStatusNote
                     ?: "The filter stopped; DNS is back to normal.")
-            VpnStatus.PAUSED -> "Protection paused itself" to
+            VpnStatus.PAUSED -> "[!] Protection paused itself" to
                 (VpnState.note ?: store.lastStatusNote
                     ?: "Automated recovery turned blocking off " +
                         "to protect your connection/apps. Your " +
@@ -258,6 +290,10 @@ class MainActivity : Activity() {
             isAllCaps = false
             textSize = 17f
             setPadding(dp(16), dp(14), dp(16), dp(14))
+            styleTerminalButton(
+                this, primary = status != VpnStatus.ON &&
+                    status != VpnStatus.STARTING
+            )
             setOnClickListener {
                 if (status == VpnStatus.ON ||
                     status == VpnStatus.STARTING
@@ -274,7 +310,7 @@ class MainActivity : Activity() {
 
         card.addView(
             text(
-                "${stats.blockedToday} blocked today · " +
+                "[BLOCKED] ${stats.blockedToday} today · " +
                     "${stats.blockedTotal} all time",
                 16f, TEXT, bold = true
             ).apply { setPadding(0, dp(14), 0, 0) }
@@ -557,6 +593,7 @@ class MainActivity : Activity() {
                 isAllCaps = false
                 gravity = Gravity.START
                 setTextColor(if (selected) ACCENT else TEXT)
+                typeface = Typeface.MONOSPACE
                 setBackgroundColor(Color.TRANSPARENT)
                 setOnClickListener { pickProfile(profile) }
             }
@@ -675,6 +712,7 @@ class MainActivity : Activity() {
             setText(checkerInput)
             setTextColor(TEXT)
             setHintTextColor(MUTED)
+            typeface = Typeface.MONOSPACE
             addTextChangedListener(simpleWatcher { checkerInput = it })
         }
         checker.addView(checkerField, matchWidth(top = 8))
@@ -769,6 +807,7 @@ class MainActivity : Activity() {
             setText(input)
             setTextColor(TEXT)
             setHintTextColor(MUTED)
+            typeface = Typeface.MONOSPACE
             addTextChangedListener(simpleWatcher { onInput(it) })
         }
         card.addView(field, matchWidth(top = 8))
@@ -929,6 +968,7 @@ class MainActivity : Activity() {
                 isAllCaps = false
                 gravity = Gravity.START
                 setTextColor(if (selected) ACCENT else TEXT)
+                typeface = Typeface.MONOSPACE
                 setBackgroundColor(Color.TRANSPARENT)
                 setOnClickListener {
                     definitions.updateMode = mode
@@ -958,6 +998,7 @@ class MainActivity : Activity() {
                 isAllCaps = false
                 gravity = Gravity.START
                 setTextColor(if (selected) ACCENT else TEXT)
+                typeface = Typeface.MONOSPACE
                 setBackgroundColor(Color.TRANSPARENT)
                 setOnClickListener {
                     store.upstream = upstream
@@ -1501,7 +1542,7 @@ class MainActivity : Activity() {
     private fun card(parent: LinearLayout): LinearLayout {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(SURFACE)
+            background = panelDrawable()
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
         parent.addView(card, matchWidth(top = 12))
@@ -1514,10 +1555,25 @@ class MainActivity : Activity() {
         color: Int,
         bold: Boolean = false
     ): TextView = TextView(this).apply {
-        text = value
+        // Section headings get a terminal prompt; the words stay
+        // plain language. Stats lines (also 16sp bold) start with
+        // "[" already and are left alone.
+        text = if (bold && size == 16f && !value.startsWith("[")) {
+            "> $value"
+        } else {
+            value
+        }
         textSize = size
         setTextColor(color)
-        if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+        typeface = if (bold) {
+            Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        } else {
+            Typeface.MONOSPACE
+        }
+        if (bold && size >= 22f) {
+            // CRT glow on big headers only; body text stays crisp.
+            setShadowLayer(12f, 0f, 0f, ACCENT)
+        }
         if (bold && size >= 16f &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
         ) {
@@ -1553,8 +1609,30 @@ class MainActivity : Activity() {
         Button(this).apply {
             text = label
             isAllCaps = false
+            styleTerminalButton(this, primary = false)
             setOnClickListener { onClick() }
         }
+
+    /** Terminal panel: near-black green fill, thin phosphor border,
+     *  sharp corners. Purely decorative; layout/padding unchanged. */
+    private fun panelDrawable(): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(SURFACE)
+            setStroke(dp(1), BORDER)
+            cornerRadius = dp(4).toFloat()
+        }
+
+    private fun styleTerminalButton(button: Button, primary: Boolean) {
+        button.typeface =
+            Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        button.minHeight = dp(48)
+        button.setTextColor(if (primary) BG else ACCENT)
+        button.background = GradientDrawable().apply {
+            setColor(if (primary) ACCENT else SURFACE)
+            setStroke(dp(1), ACCENT)
+            cornerRadius = dp(4).toFloat()
+        }
+    }
 
     private fun switchRow(
         label: String,
@@ -1604,12 +1682,18 @@ class MainActivity : Activity() {
         private const val KEY_TAB = "tab"
         private const val REQUEST_VPN_CONSENT = 100
         private const val REQUEST_NOTIFICATIONS = 101
-        private val BG = Color.parseColor("#0B1220")
-        private val SURFACE = Color.parseColor("#16213A")
-        private val TEXT = Color.parseColor("#E8EEF7")
-        private val MUTED = Color.parseColor("#9FB0C7")
-        private val ACCENT = Color.parseColor("#38BDF8")
-        private val GOOD = Color.parseColor("#4ADE80")
-        private val WARN = Color.parseColor("#FBBF24")
+        // Hacker-terminal palette. TEXT/MUTED are bright
+        // white-green (not dim phosphor) so body copy passes
+        // contrast on the near-black background; ACCENT is the
+        // full-blast terminal green for headers/tags/borders.
+        private val BG = Color.parseColor("#030703")
+        private val SURFACE = Color.parseColor("#0A140B")
+        private val TEXT = Color.parseColor("#E6FFE9")
+        private val MUTED = Color.parseColor("#A7E8B5")
+        private val ACCENT = Color.parseColor("#00FF41")
+        private val GOOD = Color.parseColor("#00FF41")
+        private val WARN = Color.parseColor("#FFC857")
+        private val BORDER = Color.parseColor("#1F7A33")
+        private val DIM = Color.parseColor("#2E9E4F")
     }
 }

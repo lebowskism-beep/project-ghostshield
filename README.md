@@ -21,6 +21,12 @@ were **deleted**, not hidden.
 > (e.g. YouTube ads). "Blocks known Meta tracking endpoints" is the
 > claim — never "stops Facebook spying."
 
+> **v0.2.3 — hacker-terminal re-skin.** Terminal green on near-black,
+> monospace type, scanline/ghost-shield iconography, `[OK]`/`[BLOCKED]`
+> status tags and a brief skippable boot sequence. Cosmetic only: same
+> calm layout, plain language, contrast-safe bright body text, no new
+> permissions or behavior changes.
+
 ## How it works
 
 - **Local VPN, DNS only.** Android routes DNS queries to two virtual

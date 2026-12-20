@@ -1,20 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Simple shield vector icon (no binary assets in the repo). -->
+<!-- Terminal ghost-shield: phosphor-green shield outline on
+     near-black, ghost eyes + grin, scanline ticks. Vector only. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#0B1220"
+        android:fillColor="#030703"
         android:pathData="M0,0h108v108h-108z" />
+    <!-- scanlines -->
+    <path android:fillColor="#0E2E16" android:pathData="M0,18h108v2h-108zM0,38h108v2h-108zM0,58h108v2h-108zM0,78h108v2h-108zM0,98h108v2h-108z" />
+    <!-- shield outline -->
     <path
-        android:fillColor="#38BDF8"
-        android:pathData="M54,14 L84,24 L84,50 C84,70 71,86 54,94 C37,86 24,70 24,50 L24,24 Z" />
+        android:fillColor="#00FF41"
+        android:pathData="M54,10 L86,20 L86,50 C86,72 72,89 54,98 C36,89 22,72 22,50 L22,20 Z" />
     <path
-        android:fillColor="#0B1220"
-        android:pathData="M54,24 L74,31 L74,50 C74,64 66,76 54,82 C42,76 34,64 34,50 L34,31 Z" />
+        android:fillColor="#030703"
+        android:pathData="M54,17 L79,25 L79,50 C79,68 68,82 54,90 C40,82 29,68 29,50 L29,25 Z" />
+    <!-- ghost body -->
     <path
-        android:fillColor="#38BDF8"
-        android:pathData="M46,54 L52,60 L64,44 L68,48 L52,68 L42,58 Z" />
+        android:fillColor="#00FF41"
+        android:pathData="M54,30 C44,30 38,38 38,47 L38,68 L45,62 L50,68 L54,62 L58,68 L63,62 L70,68 L70,47 C70,38 64,30 54,30 Z" />
+    <!-- eyes -->
+    <path android:fillColor="#030703" android:pathData="M45,44 m-3.5,0 a3.5,4.5 0 1,0 7,0 a3.5,4.5 0 1,0 -7,0" />
+    <path android:fillColor="#030703" android:pathData="M63,44 m-3.5,0 a3.5,4.5 0 1,0 7,0 a3.5,4.5 0 1,0 -7,0" />
+    <!-- grin -->
+    <path android:fillColor="#030703" android:pathData="M46,54 L62,54 L58,59 L54,55 L50,59 Z" />
 </vector>

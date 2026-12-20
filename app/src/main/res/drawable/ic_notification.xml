@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Monochrome ghost-shield for the status-bar notification. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#00FF41">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,1.5 L20,4.2 L20,11 C20,16.2 16.8,20 12,22.5 C7.2,20 4,16.2 4,11 L4,4.2 Z M12,4 L17.5,5.9 L17.5,11 C17.5,14.8 15.2,17.7 12,19.6 C8.8,17.7 6.5,14.8 6.5,11 L6.5,5.9 Z M9.2,9.2 m-1.1,0 a1.1,1.4 0 1,0 2.2,0 a1.1,1.4 0 1,0 -2.2,0 M14.8,9.2 m-1.1,0 a1.1,1.4 0 1,0 2.2,0 a1.1,1.4 0 1,0 -2.2,0" />
+</vector>

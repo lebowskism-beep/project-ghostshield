@@ -5,7 +5,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** Keep in sync with versionName in app/build.gradle.kts. */
-const val APP_VERSION = "0.2.2"
+const val APP_VERSION = "0.2.3"
 
 data class ReleaseCheckResult(
     val state: State,

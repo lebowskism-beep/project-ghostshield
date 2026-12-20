@@ -1,0 +1,94 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Least privilege: CI only reads the repo and uploads artifacts.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform and build tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      # The repo intentionally contains no binary gradle-wrapper.jar (all
+      # files are UTF-8 text), so CI installs a pinned Gradle directly.
+      # Version matches gradle/wrapper/gradle-wrapper.properties.
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.7"
+
+      # Plain-JVM tests (no JUnit; zero-dependency rule). Guarded:
+      # skipped, not failed, if the runner image lacks kotlinc.
+      - name: Run JVM tests (if kotlinc available)
+        run: |
+          if command -v kotlinc > /dev/null; then
+            mkdir -p /tmp/gs-test
+            kotlinc -classpath "$ANDROID_HOME/platforms/android-34/android.jar" -d /tmp/gs-test \
+              app/src/main/java/com/projectghostshield/app/DnsPacket.kt \
+              app/src/main/java/com/projectghostshield/app/Models.kt \
+              app/src/main/java/com/projectghostshield/app/intel/Definitions.kt \
+              app/src/main/java/com/projectghostshield/app/intel/UpdateCheck.kt \
+              tests/GhostShieldJvmTest.kt
+            java -classpath "/tmp/gs-test:$ANDROID_HOME/platforms/android-34/android.jar:$(dirname $(readlink -f $(command -v kotlinc)))/../lib/kotlin-stdlib.jar" \
+              com.projectghostshield.app.GhostShieldJvmTestKt
+          else
+            echo "kotlinc not on runner; skipping JVM tests"
+          fi
+
+      - name: Build debug APK (installable deliverable)
+        run: gradle assembleDebug --stacktrace
+
+      # Release signing is opt-in via repository secrets (see README):
+      # GHOSTSHIELD_KEYSTORE_BASE64 is decoded to a temp file and the
+      # GHOSTSHIELD_KEYSTORE_* env vars point Gradle at it. Without the
+      # secrets, the release APK is unsigned, exactly as before.
+      - name: Prepare release keystore (if secrets configured)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.GHOSTSHIELD_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/ghostshield-release.keystore"
+            echo "GHOSTSHIELD_KEYSTORE_PATH=$RUNNER_TEMP/ghostshield-release.keystore" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build release APK (signed if secrets present, else unsigned)
+        env:
+          GHOSTSHIELD_KEYSTORE_PASSWORD: ${{ secrets.GHOSTSHIELD_KEYSTORE_PASSWORD }}
+          GHOSTSHIELD_KEY_ALIAS: ${{ secrets.GHOSTSHIELD_KEY_ALIAS }}
+          GHOSTSHIELD_KEY_PASSWORD: ${{ secrets.GHOSTSHIELD_KEY_PASSWORD }}
+        run: gradle assembleRelease --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-ghostshield-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Upload release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-ghostshield-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error

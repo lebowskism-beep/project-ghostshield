@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      Slim GhostShield permissions — tracker/ad blocking only.
+      Removed in the slimming: QUERY_ALL_PACKAGES and READ_CONTACTS
+      (the app no longer audits installed apps or screens calls).
+    -->
+
+    <!--
+      INTERNET: plain GETs of public blocklist files + the GitHub
+      Releases update check, and forwarding allowed DNS queries to the
+      user's chosen upstream resolver. No identifiers, analytics,
+      telemetry, or user data are ever sent. Every endpoint is listed
+      in-app (Settings → Network transparency) and in the README.
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!--
+      ACCESS_NETWORK_STATE (normal permission, no prompt): read the
+      underlying network's DNS servers for the "system default"
+      upstream choice, and notice Wi-Fi/mobile switches. Network type
+      and DNS server addresses only; no traffic content.
+    -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!--
+      POST_NOTIFICATIONS (Android 13+, runtime): the persistent
+      "GhostShield is blocking trackers — N blocked today"
+      notification Android requires for a foreground service.
+    -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!--
+      FOREGROUND_SERVICE + FOREGROUND_SERVICE_SPECIAL_USE: the local
+      VPN filter runs as a foreground service so Android does not kill
+      it mid-blocking. "Special use" is the Android 14+ type for VPN
+      filtering services; the subtype is declared on the service.
+    -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+    <!--
+      RECEIVE_BOOT_COMPLETED: restart blocking after reboot, only if
+      the user left it on and VPN consent is still granted.
+    -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          Local VPN DNS filter. BIND_VPN_SERVICE means only the system
+          can bind it. SUPPORTS_ALWAYS_ON lets the user enable
+          Android's Always-on VPN for GhostShield in system settings.
+          Only DNS traffic to the virtual DNS addresses is routed in;
+          no other traffic is captured (see GhostShieldVpnService).
+        -->
+        <service
+            android:name=".GhostShieldVpnService"
+            android:exported="true"
+            android:foregroundServiceType="specialUse"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
+                android:value="true" />
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local VPN that filters DNS queries on-device to block known tracker and advertising domains. No traffic is sent to any GhostShield server." />
+        </service>
+
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <!-- Restart blocking after an app update kills the
+                     VPN service (only if it was left on). Both are
+                     protected broadcasts only the system can send. -->
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

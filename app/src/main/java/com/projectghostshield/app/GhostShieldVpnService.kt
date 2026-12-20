@@ -329,6 +329,9 @@ class GhostShieldVpnService : VpnService() {
     private fun handlePacket(packet: ByteArray, length: Int) {
         val query = DnsPacket.parse(packet, length) ?: return
         val currentEngine = engine ?: return
+        // Honest traffic counter: every query the filter handles,
+        // allowed or blocked (see Store.recordQuery).
+        Store(this).recordQuery()
         for (qname in query.qnames) {
             val decision = currentEngine.decide(qname)
             synchronized(spikeLock) {

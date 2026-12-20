@@ -103,6 +103,9 @@ data class BlockDecision(
 
 data class BlockStats(
     val blockedToday: Int,
+    /** DNS queries handled today (allowed + blocked). Stays 0 while
+     *  browsing = DNS is bypassing the filter. */
+    val queriesToday: Int,
     val blockedTotal: Int,
     val topDomains: List<Pair<String, Int>>,
     val todayByOwner: List<Pair<String, Int>>,
@@ -123,4 +126,21 @@ enum class VpnStatus(val label: String) {
     /** Automated recovery paused blocking to protect connectivity /
      *  apps. Stays off until the user re-enables it. */
     PAUSED("Paused itself — tap to turn back on")
+}
+
+/** Animated ones-and-zeros strip under the header ("GHOST" in
+ *  binary, rotating with a deterministic bit-flip shimmer).
+ *  Pure logic so it is JVM-testable; the UI just sets text. */
+object BinaryStrip {
+    const val BASE = "0100011101001000010011110101001101010100"
+    fun frame(tick: Int): String {
+        val shift = ((tick % BASE.length) + BASE.length) % BASE.length
+        val rotated = BASE.substring(shift) + BASE.substring(0, shift)
+        val chars = rotated.toCharArray()
+        // Deterministic shimmer: flip one bit per frame.
+        val flip = ((tick * 7) % BASE.length + BASE.length) % BASE.length
+        chars[flip] = if (chars[flip] == '0') '1' else '0'
+        val grouped = String(chars).chunked(8).joinToString(" ")
+        return "\u2591\u2592\u2593 $grouped \u2593\u2592\u2591"
+    }
 }

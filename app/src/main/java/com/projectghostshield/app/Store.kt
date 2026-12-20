@@ -282,11 +282,31 @@ class Store(context: Context) {
         }
     }
 
+    /** Count one DNS query handled by the filter (allowed or
+     *  blocked). Cheap like recordBlock: in-memory, flushed with the
+     *  other counters at most every [FLUSH_INTERVAL_MS]. Lets the UI
+     *  show honestly whether DNS traffic is actually flowing through
+     *  GhostShield or bypassing it (Private DNS / in-app DoH). */
+    fun recordQuery() {
+        synchronized(STATS_LOCK) {
+            ensureStatsLoaded()
+            rollDayIfNeeded()
+            queriesTodayCount++
+            dirtyQueries++
+            if (System.currentTimeMillis() - lastFlushMillis >=
+                FLUSH_INTERVAL_MS
+            ) {
+                flushStatsLocked()
+            }
+        }
+    }
+
     fun stats(): BlockStats = synchronized(STATS_LOCK) {
         ensureStatsLoaded()
         rollDayIfNeeded()
         BlockStats(
             blockedToday = todayCount,
+            queriesToday = queriesTodayCount,
             blockedTotal = totalCount,
             topDomains = topDomains.entries
                 .sortedByDescending { it.value }
@@ -305,7 +325,7 @@ class Store(context: Context) {
     /** Persist any pending counters now (service stop, delete). */
     fun flushStats() {
         synchronized(STATS_LOCK) {
-            if (statsLoaded && dirtyBlocks > 0) flushStatsLocked()
+            if (statsLoaded && (dirtyBlocks > 0 || dirtyQueries > 0)) flushStatsLocked()
         }
     }
 
@@ -313,6 +333,7 @@ class Store(context: Context) {
         if (statsLoaded) return
         statsDay = prefs.getString(KEY_STATS_DAY, null)
         todayCount = prefs.getInt(KEY_TODAY_COUNT, 0)
+        queriesTodayCount = prefs.getInt(KEY_QUERIES_TODAY, 0)
         totalCount = prefs.getInt(KEY_TOTAL_COUNT, 0)
         topDomains = readMap(KEY_TOP_DOMAINS).toMutableMap()
         todayOwners = readMap(KEY_TODAY_OWNERS).toMutableMap()
@@ -327,6 +348,7 @@ class Store(context: Context) {
         if (statsDay != today) {
             statsDay = today
             todayCount = 0
+            queriesTodayCount = 0
             todayOwners.clear()
             todaySources.clear()
             dirtyBlocks++
@@ -338,6 +360,7 @@ class Store(context: Context) {
         prefs.edit()
             .putString(KEY_STATS_DAY, statsDay)
             .putInt(KEY_TODAY_COUNT, todayCount)
+            .putInt(KEY_QUERIES_TODAY, queriesTodayCount)
             .putInt(KEY_TOTAL_COUNT, totalCount)
             .putString(KEY_LAST_DOMAIN, lastBlockedDomain)
             .putLong(KEY_LAST_MILLIS, lastBlockedMillis)
@@ -355,6 +378,7 @@ class Store(context: Context) {
             )
             .apply()
         dirtyBlocks = 0
+        dirtyQueries = 0
         lastFlushMillis = System.currentTimeMillis()
     }
 
@@ -504,6 +528,7 @@ class Store(context: Context) {
             statsLoaded = false
             statsDay = null
             todayCount = 0
+            queriesTodayCount = 0
             totalCount = 0
             topDomains = mutableMapOf()
             todayOwners = mutableMapOf()
@@ -511,6 +536,7 @@ class Store(context: Context) {
             lastBlockedDomain = null
             lastBlockedMillis = 0L
             dirtyBlocks = 0
+            dirtyQueries = 0
             // commit(), not apply(): deletion must survive a kill.
             prefs.edit().clear().commit()
         }
@@ -536,6 +562,7 @@ class Store(context: Context) {
         private const val KEY_CUSTOM_BLOCKS = "custom_blocks"
         private const val KEY_STATS_DAY = "stats_day"
         private const val KEY_TODAY_COUNT = "blocked_today"
+        private const val KEY_QUERIES_TODAY = "queries_today"
         private const val KEY_TOTAL_COUNT = "blocked_total"
         private const val KEY_TOP_DOMAINS = "top_domains"
         private const val KEY_TODAY_OWNERS = "today_owners"
@@ -563,6 +590,7 @@ class Store(context: Context) {
         private var statsLoaded = false
         private var statsDay: String? = null
         private var todayCount = 0
+        private var queriesTodayCount = 0
         private var totalCount = 0
         private var topDomains = mutableMapOf<String, Int>()
         private var todayOwners = mutableMapOf<String, Int>()
@@ -570,6 +598,7 @@ class Store(context: Context) {
         private var lastBlockedDomain: String? = null
         private var lastBlockedMillis = 0L
         private var dirtyBlocks = 0
+        private var dirtyQueries = 0
         private var lastFlushMillis = 0L
     }
 }

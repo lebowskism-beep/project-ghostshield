@@ -10,6 +10,8 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -69,6 +71,39 @@ class MainActivity : Activity() {
      *  the filter configuration or lists change. */
     @Volatile private var checkerEngine: FilterEngine? = null
 
+    // Live stats refresh: while resumed, update ONLY the Home stats
+    // TextViews in place every ~2s. Deliberately not a full render():
+    // rebuilding the view tree would clobber EditText input/focus
+    // (domain checker, allowlist fields) and steal TalkBack focus.
+    // Views are nulled on every render() and re-set by renderHome(),
+    // so the ticker never touches detached views.
+    private val statsHandler = Handler(Looper.getMainLooper())
+    private var blockedStatsView: TextView? = null
+    private var queriesStatsView: TextView? = null
+    private var byOwnerView: TextView? = null
+    private var bySourceView: TextView? = null
+    private var topDomainsView: TextView? = null
+    private var lastBlockedView: TextView? = null
+    // Animated binary strip: ~250ms text-only updates to one
+    // accessibility-hidden TextView, only while resumed, static
+    // when animator duration scale is 0 (reduced motion).
+    private var binaryStripView: TextView? = null
+    private var binaryTick = 0
+    private val binaryTicker = object : Runnable {
+        override fun run() {
+            if (isDestroyed || isFinishing) return
+            binaryStripView?.text = BinaryStrip.frame(binaryTick++)
+            statsHandler.postDelayed(this, BINARY_REFRESH_MS)
+        }
+    }
+    private val statsTicker = object : Runnable {
+        override fun run() {
+            if (isDestroyed || isFinishing) return
+            updateStatsViews()
+            statsHandler.postDelayed(this, STATS_REFRESH_MS)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = Store(this)
@@ -92,6 +127,12 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         render()
+        statsHandler.removeCallbacks(statsTicker)
+        statsHandler.postDelayed(statsTicker, STATS_REFRESH_MS)
+        statsHandler.removeCallbacks(binaryTicker)
+        if (animationsEnabled()) {
+            statsHandler.postDelayed(binaryTicker, BINARY_REFRESH_MS)
+        }
         // Lists can go stale while the app sits in recents; the 6h
         // throttle inside autoRefreshDue keeps this cheap.
         maybeAutoRefresh()
@@ -108,7 +149,15 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onPause() {
+        statsHandler.removeCallbacks(statsTicker)
+        statsHandler.removeCallbacks(binaryTicker)
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        statsHandler.removeCallbacks(statsTicker)
+        statsHandler.removeCallbacks(binaryTicker)
         VpnState.listener = null
         super.onDestroy()
     }
@@ -140,6 +189,13 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------ rendering
 
     private fun render() {
+        binaryStripView = null
+        blockedStatsView = null
+        queriesStatsView = null
+        byOwnerView = null
+        bySourceView = null
+        topDomainsView = null
+        lastBlockedView = null
         val previousScroll = scrollView?.scrollY ?: 0
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -176,15 +232,13 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(20), dp(16), dp(4))
             addView(text("> GHOSTSHIELD_", 28f, ACCENT, bold = true))
-            addView(
-                text(
-                    "░▒▓ 01000111 01001000 01001111 01010011 01010100 ▓▒░",
-                    11f, DIM
-                ).apply {
-                    importantForAccessibility =
-                        View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }
-            )
+            binaryStripView = text(
+                BinaryStrip.frame(binaryTick), 11f, DIM
+            ).apply {
+                importantForAccessibility =
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            addView(binaryStripView)
             addView(
                 text(
                     "Blocks known tracker, ad, social-tracking and " +
@@ -308,53 +362,24 @@ class MainActivity : Activity() {
         }
         card.addView(toggle, matchWidth(top = 12))
 
-        card.addView(
-            text(
-                "[BLOCKED] ${stats.blockedToday} today · " +
-                    "${stats.blockedTotal} all time",
-                16f, TEXT, bold = true
-            ).apply { setPadding(0, dp(14), 0, 0) }
-        )
-        if (stats.todayByOwner.isNotEmpty()) {
-            card.addView(
-                text(
-                    "Today by company: " + stats.todayByOwner
-                        .joinToString(" · ") { "${it.first} ${it.second}" },
-                    14f, MUTED
-                )
-            )
-        }
-        if (stats.todayBySource.isNotEmpty()) {
-            card.addView(
-                text(
-                    "Today by type: " + stats.todayBySource
-                        .joinToString(" · ") { "${it.first} ${it.second}" },
-                    14f, MUTED
-                )
-            )
-        }
-        if (stats.topDomains.isNotEmpty()) {
-            card.addView(
-                text(
-                    "Most blocked (all time): " +
-                        stats.topDomains.take(5)
-                        .joinToString(" · ") { "${it.first} (${it.second})" },
-                    14f, MUTED
-                )
-            )
-        }
+        // Stats views are always created (hidden when empty) and
+        // kept by reference so the 2s ticker can update them in
+        // place without a full re-render. See updateStatsViews().
+        blockedStatsView = text("", 16f, TEXT, bold = true)
+            .apply { setPadding(0, dp(14), 0, 0) }
+        card.addView(blockedStatsView)
+        queriesStatsView = text("", 14f, MUTED)
+        card.addView(queriesStatsView)
+        byOwnerView = text("", 14f, MUTED)
+        card.addView(byOwnerView)
+        bySourceView = text("", 14f, MUTED)
+        card.addView(bySourceView)
+        topDomainsView = text("", 14f, MUTED)
+        card.addView(topDomainsView)
+        lastBlockedView = text("", 14f, MUTED)
+        card.addView(lastBlockedView)
+        updateStatsViews(stats)
         stats.lastBlockedDomain?.let { domain ->
-            card.addView(
-                text(
-                    "Last blocked: $domain" +
-                        if (stats.lastBlockedMillis > 0) {
-                            " at ${formatTime(stats.lastBlockedMillis)}"
-                        } else {
-                            ""
-                        },
-                    14f, MUTED
-                )
-            )
             // Remedy path: if blocking just broke something, the
             // culprit is usually the most recent block. One tap to
             // allowlist it (with confirmation — it may be a tracker
@@ -563,7 +588,12 @@ class MainActivity : Activity() {
                     "servers (for example, the Facebook app talking " +
                     "to facebook.com), see inside encrypted traffic, " +
                     "or block ads served from the same domain as the " +
-                    "content (like YouTube ads). Apps with built-in " +
+                    "content. YouTube ads, for example, come from the " +
+                    "same Google domains as the video itself, so DNS " +
+                    "blocking can't remove them without breaking " +
+                    "playback — browser blockers (Brave, uBlock) work " +
+                    "inside the page; GhostShield works at the DNS " +
+                    "door for apps and trackers. Apps with built-in " +
                     "encrypted DNS bypass it. Blocking known Meta / " +
                     "TikTok / Google tracking endpoints is real " +
                     "protection — it just isn't total, and we won't " +
@@ -1672,6 +1702,76 @@ class MainActivity : Activity() {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
+
+    /** Reduced-motion respect: animator duration scale 0 = static
+     *  binary strip, no ticker. */
+    private fun animationsEnabled(): Boolean = try {
+        Settings.Global.getFloat(
+            contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+        ) != 0f
+    } catch (e: Exception) {
+        true
+    }
+
+    /** Update Home stats TextViews in place from fresh counters.
+     *  Called by renderHome() and by the 2s ticker while resumed.
+     *  No view-tree rebuild, so text input, scroll and accessibility
+     *  focus are never disturbed. No-op off the Home tab (views are
+     *  nulled by render()). */
+    private fun updateStatsViews(stats: BlockStats = store.stats()) {
+        blockedStatsView?.text =
+            "[BLOCKED] ${stats.blockedToday} today · " +
+                "${stats.blockedTotal} all time"
+        queriesStatsView?.text =
+            "[QUERIES] ${stats.queriesToday} DNS queries seen today " +
+                "(allowed + blocked)" +
+                if (stats.queriesToday == 0 &&
+                    currentStatus() == VpnStatus.ON
+                ) {
+                    " — if this stays 0 while you browse, DNS is " +
+                        "bypassing GhostShield (Private DNS or an " +
+                        "app's built-in encrypted DNS)."
+                } else {
+                    ""
+                }
+        fun fill(view: TextView?, value: String) {
+            view ?: return
+            view.text = value
+            view.visibility =
+                if (value.isEmpty()) View.GONE else View.VISIBLE
+        }
+        fill(
+            byOwnerView,
+            if (stats.todayByOwner.isEmpty()) "" else
+                "Today by company: " + stats.todayByOwner
+                    .joinToString(" · ") { "${it.first} ${it.second}" }
+        )
+        fill(
+            bySourceView,
+            if (stats.todayBySource.isEmpty()) "" else
+                "Today by type: " + stats.todayBySource
+                    .joinToString(" · ") { "${it.first} ${it.second}" }
+        )
+        fill(
+            topDomainsView,
+            if (stats.topDomains.isEmpty()) "" else
+                "Most blocked (all time): " + stats.topDomains.take(5)
+                    .joinToString(" · ") { "${it.first} (${it.second})" }
+        )
+        fill(
+            lastBlockedView,
+            stats.lastBlockedDomain?.let { domain ->
+                "Last blocked: $domain" +
+                    if (stats.lastBlockedMillis > 0) {
+                        " at ${formatTime(stats.lastBlockedMillis)}"
+                    } else {
+                        ""
+                    }
+            } ?: ""
+        )
+    }
+
     private fun formatTime(millis: Long): String =
         SimpleDateFormat("h:mm a", Locale.US).format(Date(millis))
 
@@ -1680,6 +1780,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val KEY_TAB = "tab"
+        private const val STATS_REFRESH_MS = 2_000L
+        private const val BINARY_REFRESH_MS = 250L
         private const val REQUEST_VPN_CONSENT = 100
         private const val REQUEST_NOTIFICATIONS = 101
         // Hacker-terminal palette. TEXT/MUTED are bright

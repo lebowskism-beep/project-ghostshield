@@ -320,6 +320,19 @@ fun main() {
         check("answerCount nxdomain", DnsPacket.answerCount(nx) == 0)
     }
 
+    // --- animated binary strip frames ---
+    run {
+        val f0 = BinaryStrip.frame(0)
+        val f1 = BinaryStrip.frame(1)
+        check("binary frame length stable", f0.length == f1.length)
+        check("binary frame shifts", f0 != f1)
+        check("binary frame deterministic", BinaryStrip.frame(5) == BinaryStrip.frame(5))
+        check("binary frame negative tick safe",
+            BinaryStrip.frame(-3).length == f0.length)
+        check("binary frame only bits/shades/spaces",
+            f0.all { it in "01 \u2591\u2592\u2593" })
+    }
+
     println("$checks checks, $failures failures")
     if (failures > 0) kotlin.system.exitProcess(1)
 }

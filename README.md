@@ -21,6 +21,12 @@ were **deleted**, not hidden.
 > (e.g. YouTube ads). "Blocks known Meta tracking endpoints" is the
 > claim — never "stops Facebook spying."
 
+"> **v0.2.4 — live counters.** Home stats now refresh in place every
+> ~2 seconds while you watch (field bug: blocking worked but the
+> number looked frozen), and a `[QUERIES]` counter shows DNS queries
+> seen today (allowed + blocked) — if it stays 0 while you browse,
+> DNS is bypassing the filter (Private DNS / in-app encrypted DNS).
+>
 > **v0.2.3 — hacker-terminal re-skin.** Terminal green on near-black,
 > monospace type, scanline/ghost-shield iconography, `[OK]`/`[BLOCKED]`
 > status tags and a brief skippable boot sequence. Cosmetic only: same
@@ -238,8 +244,12 @@ there is nothing to "un-brick."
 ## Limitations
 
 - DNS-level only: can't block in-app ads served from the same domain
-  as content (YouTube ads), first-party collection, or anything
-  inside encrypted traffic.
+  as content, first-party collection, or anything inside encrypted
+  traffic. **YouTube ads** are served from the same Google domains
+  as the video, so DNS blocking can't strip them without breaking
+  playback — browser content blockers (Brave, uBlock) work inside
+  the page; GhostShield works at the DNS door for apps/trackers.
+  There is no YouTube-ad feature, and we won't pretend otherwise.
 - Apps with built-in encrypted DNS (DoH) bypass the filter, as does
   Android Private DNS (see above) and TCP DNS (only UDP DNS is
   intercepted; truncated-answer TCP retries go direct).

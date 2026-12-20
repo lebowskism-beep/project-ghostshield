@@ -8,6 +8,7 @@ import com.projectghostshield.app.intel.ReleaseChecker
  *   kotlinc -classpath <android.jar> -d /tmp/gs-test \
  *     app/src/main/java/com/projectghostshield/app/DnsPacket.kt \
  *     app/src/main/java/com/projectghostshield/app/Models.kt \
+ *     app/src/main/java/com/projectghostshield/app/Recovery.kt \
  *     app/src/main/java/com/projectghostshield/app/intel/Definitions.kt \
  *     app/src/main/java/com/projectghostshield/app/intel/UpdateCheck.kt \
  *     tests/GhostShieldJvmTest.kt
@@ -210,6 +211,114 @@ fun main() {
     check("isNewer", ReleaseChecker.isNewer("0.2.1", "0.2.0"))
     check("not newer equal", !ReleaseChecker.isNewer("0.2.0", "0.2.0"))
     check("not newer older", !ReleaseChecker.isNewer("0.1.9", "0.2.0"))
+
+    // --- watchdog state machine ---
+    run {
+        val w = Watchdog()
+        check("watchdog healthy none",
+            w.onCheckResult(true).action == WatchdogAction.NONE)
+        check("watchdog fail1 none",
+            w.onCheckResult(false).action == WatchdogAction.NONE)
+        check("watchdog fail2 none",
+            w.onCheckResult(false).action == WatchdogAction.NONE)
+        val heal1 = w.onCheckResult(false)
+        check("watchdog fail3 heal",
+            heal1.action == WatchdogAction.SELF_HEAL &&
+                heal1.backoffMillis == 30_000L)
+        // success after heal resets everything
+        check("watchdog heal success resets",
+            w.onCheckResult(true).healAttemptsUsed == 0)
+        // exhaust: 3 fails -> heal, 3 fails -> heal, 3 fails -> pause
+        repeat(2) { w.onCheckResult(false) }
+        check("watchdog heal again",
+            w.onCheckResult(false).action == WatchdogAction.SELF_HEAL)
+        repeat(2) { w.onCheckResult(false) }
+        val heal2 = w.onCheckResult(false)
+        check("watchdog heal2 backoff",
+            heal2.action == WatchdogAction.SELF_HEAL &&
+                heal2.backoffMillis == 120_000L)
+        repeat(2) { w.onCheckResult(false) }
+        check("watchdog exhausted pauses",
+            w.onCheckResult(false).action == WatchdogAction.PAUSE)
+        w.reset()
+        check("watchdog reset",
+            w.onCheckResult(false).consecutiveFailures == 1)
+        check("watchdog backoff cap",
+            Watchdog.backoffFor(9) == 300_000L)
+    }
+
+    // --- crash-loop detection ---
+    run {
+        val now = 1_000_000_000L
+        check("crashloop empty", !CrashLoop.isLooping(emptyList(), now))
+        check("crashloop one", !CrashLoop.isLooping(listOf(now), now))
+        check("crashloop two",
+            !CrashLoop.isLooping(listOf(now - 60_000, now), now))
+        check("crashloop three in window",
+            CrashLoop.isLooping(
+                listOf(now - 9 * 60_000, now - 60_000, now), now
+            ))
+        check("crashloop old ones pruned",
+            !CrashLoop.isLooping(
+                listOf(now - 60 * 60_000, now - 30 * 60_000, now), now
+            ))
+        check("crashloop future ignored",
+            CrashLoop.prune(listOf(now + 60_000), now).isEmpty())
+    }
+
+    // --- blocked-rate spike monitor ---
+    run {
+        val t0 = 1_700_000_040_000L // minute-aligned-ish
+        val normal = SpikeMonitor()
+        // 400 queries, 25% blocked, many distinct: normal blocking.
+        for (i in 0 until 400) {
+            normal.record(i % 4 == 0, "tracker$i.example.com", t0 + i)
+        }
+        check("spike normal ratio no trigger", !normal.isSpiking(t0 + 400))
+
+        val small = SpikeMonitor()
+        for (i in 0 until 100) {
+            small.record(true, "bad$i.example.com", t0 + i)
+        }
+        check("spike small sample no trigger", !small.isSpiking(t0 + 100))
+
+        val single = SpikeMonitor()
+        for (i in 0 until 1000) {
+            single.record(true, "one-tracker.example.com", t0 + i)
+        }
+        check("spike single domain no trigger",
+            !single.isSpiking(t0 + 1000))
+
+        val bad = SpikeMonitor()
+        for (i in 0 until 400) {
+            // 90% blocked across 100 distinct domains: bad list.
+            bad.record(i % 10 != 0, "domain${i % 100}.example.com", t0 + i)
+        }
+        check("spike bad list triggers", bad.isSpiking(t0 + 400))
+        val snap = bad.snapshot(t0 + 400)
+        check("spike snapshot", snap.first == 400 && snap.second == 360)
+        // Window expiry: 6 minutes later nothing counts.
+        check("spike window expires",
+            !bad.isSpiking(t0 + 6 * 60_000L))
+        bad.reset()
+        check("spike reset", bad.snapshot(t0).first == 0)
+    }
+
+    // --- watchdog query builder ---
+    run {
+        val q = DnsPacket.buildQuery("example.com", 0x4242)
+        check("buildQuery non-null", q != null)
+        val parsed = DnsPacket.parse(
+            ipv4UdpPacket(q!!), 28 + q.size
+        )
+        check("buildQuery roundtrip",
+            parsed?.qnames == listOf("example.com") &&
+                parsed.transactionId == 0x4242)
+        check("buildQuery rejects empty label",
+            DnsPacket.buildQuery("a..com", 1) == null)
+        check("responseCode nxdomain", DnsPacket.responseCode(nx) == 3)
+        check("answerCount nxdomain", DnsPacket.answerCount(nx) == 0)
+    }
 
     println("$checks checks, $failures failures")
     if (failures > 0) kotlin.system.exitProcess(1)

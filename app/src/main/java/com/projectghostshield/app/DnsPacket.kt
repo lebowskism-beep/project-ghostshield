@@ -226,6 +226,44 @@ object DnsPacket {
         }
     }
 
+    /**
+     * Build a minimal A-record query message (RD set, one question).
+     * Used by the watchdog health check, which resolves a known-good
+     * domain through the upstream to prove DNS still works. Returns
+     * null for a name that cannot be encoded.
+     */
+    fun buildQuery(qname: String, transactionId: Int): ByteArray? {
+        val labels = qname.lowercase().trimEnd('.').split('.')
+        if (labels.any { it.isEmpty() || it.length > 63 }) return null
+        var size = 12 + 1 + 4
+        for (label in labels) size += 1 + label.length
+        if (size > 512) return null
+        val out = ByteArray(size)
+        putU16(out, 0, transactionId and 0xFFFF)
+        putU16(out, 2, 0x0100) // RD
+        putU16(out, 4, 1) // QDCOUNT
+        var offset = 12
+        for (label in labels) {
+            out[offset++] = label.length.toByte()
+            for (c in label) {
+                if (c.code > 127) return null
+                out[offset++] = c.code.toByte()
+            }
+        }
+        out[offset++] = 0
+        putU16(out, offset, 1) // QTYPE A
+        putU16(out, offset + 2, 1) // QCLASS IN
+        return out
+    }
+
+    /** RCODE of a DNS message (low 4 bits of flags), or -1. */
+    fun responseCode(message: ByteArray): Int =
+        if (message.size < 12) -1 else message[3].toInt() and 0x0F
+
+    /** Answer count of a DNS message, or -1. */
+    fun answerCount(message: ByteArray): Int =
+        if (message.size < 12) -1 else u16(message, 6)
+
     /** NXDOMAIN response DNS message echoing the question section. */
     fun nxdomainResponse(query: Query): ByteArray {
         val out = ByteArray(query.questionsEnd)

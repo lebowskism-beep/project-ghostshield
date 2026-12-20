@@ -45,9 +45,10 @@ were **deleted**, not hidden.
   so DNS returns to normal instead of being blackholed, and the app
   says so loudly. It must never silently break your connectivity.
 - A persistent notification shows "GhostShield is blocking trackers
-  — N blocked today" with a Stop action. If another VPN takes over
-  (Android allows only one), GhostShield shows that honestly and
-  does not fight it.
+  — N blocked today" with **Turn off** and **Allow last blocked**
+  actions (panic/off and quick-allowlist without opening the app).
+  If another VPN takes over (Android allows only one), GhostShield
+  shows that honestly and does not fight it.
 - Blocking restarts after reboot (and after a GhostShield update)
   if you left it on and VPN consent is still granted. For stronger protection, enable Android's
   **Always-on VPN** for GhostShield (Settings → Network → VPN).
@@ -177,6 +178,57 @@ maintained lists above.
 Removed in the slimming: `QUERY_ALL_PACKAGES`, `READ_CONTACTS`.
 The VPN consent itself is Android's standard one-time dialog.
 
+## Automated recovery (v0.2.2)
+
+Andrew's rule: GhostShield must not break his apps, and if it ever
+might, it gets out of the way **by itself**. Automated recovery is
+on by default (Settings → Automated recovery to toggle) and needs
+no extra permissions:
+
+- **Connection watchdog.** About once a minute while blocking,
+  GhostShield asks the chosen upstream resolver for `example.com`
+  (the only query it generates itself; disclosed in the in-app
+  network-transparency list) and confirms its own filter wouldn't
+  block that domain. Checks are skipped when the network itself is
+  down/unvalidated (airplane mode, no signal, captive portal), so
+  being offline never counts against it. Three consecutive failures
+  trigger a self-heal (re-resolve upstream, rebuild filter) with
+  backoff; after two failed heals it **pauses itself** — VPN down,
+  DNS normal, notification + log entry, stays off until you turn it
+  back on. No silent restart loops.
+- **Crash-loop safe mode.** A session marker is committed to disk
+  when blocking starts and cleared on every clean stop. If a new
+  process finds it still set, the last session died abnormally.
+  Three abnormal terminations within 10 minutes → safe mode:
+  blocking stays off across reboots/launches with a plain
+  explanation, until you explicitly re-enable from Home.
+- **Unusual-blocking fallback.** If ≥85% of ≥300 lookups in 5
+  minutes are blocked across ≥20 distinct domains (the signature of
+  a bad list update; a single tracker-heavy app retrying one domain
+  does not trigger it), GhostShield drops itself to Balanced, or
+  pauses if already on Balanced, and tells you. Feed updates also
+  keep their pre-existing sanity gates: truncated/poisoned downloads
+  are rejected and the previous cache kept (atomic writes), so a
+  bad update never replaces good lists.
+- **First-run test mode.** Home suggests a 10-minute Balanced test
+  that turns itself off, so you can prove nothing breaks before
+  committing. Balanced is the safe default throughout.
+- **Quick allowlist.** Home lists recently blocked domains;
+  the notification's "Allow last blocked" allowlists the most
+  recent one. The culprit when something breaks is usually there.
+- **Recovery screen** (Settings): what recovery does, recent
+  recovery events, Turn off now, Reset to Balanced + clear custom
+  blocks, Delete my data, and guided manual exits (Android VPN
+  settings, uninstall, restoring Private DNS to Automatic).
+
+Honest limits: recovery sees DNS health, crash markers, and
+aggregate block rates — it cannot see inside an app, so it cannot
+detect every breakage (e.g. one feature needing one blocked
+endpoint). The off switch (app, notification, Android VPN settings)
+remains the ultimate recovery, and uninstalling removes GhostShield
+completely; it never modifies other apps or system settings, so
+there is nothing to "un-brick."
+
 ## Limitations
 
 - DNS-level only: can't block in-app ads served from the same domain
@@ -215,7 +267,9 @@ The VPN consent itself is Android's standard one-time dialog.
   `lebowskism-beep/project-ghostshield` and only surfaces a link;
   it never auto-installs. A 404 is reported honestly.
 - Plain-JVM tests (DNS packet parsing/NXDOMAIN/checksums, malformed
-  packet handling, protected-apex and feed-domain validation) live
+  packet handling, protected-apex and feed-domain validation, and
+  the automated-recovery state machines — watchdog, crash-loop,
+  spike monitor) live
   in `tests/GhostShieldJvmTest.kt` with run instructions in its
   header; CI runs them when `kotlinc` is available on the runner.
 

@@ -54,6 +54,7 @@ class MainActivity : Activity() {
     private var checkerResult: String? = null
     private var allowInput = ""
     private var customInput = ""
+    private var pendingTestMinutes = 0
     private var updateCheckNote: String? = null
     private var updateReleaseUrl: String? = null
     private var scrollView: ScrollView? = null
@@ -115,7 +116,11 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_VPN_CONSENT) {
             if (resultCode == RESULT_OK) {
-                GhostShieldVpnService.start(this)
+                GhostShieldVpnService.start(
+                    this, userInitiated = true,
+                    testMinutes = pendingTestMinutes
+                )
+                pendingTestMinutes = 0
             } else {
                 toast(
                     "VPN permission declined — blocking stays off. " +
@@ -228,6 +233,11 @@ class MainActivity : Activity() {
             VpnStatus.ERROR -> "Blocking stopped" to
                 (VpnState.note ?: store.lastStatusNote
                     ?: "The filter stopped; DNS is back to normal.")
+            VpnStatus.PAUSED -> "Protection paused itself" to
+                (VpnState.note ?: store.lastStatusNote
+                    ?: "Automated recovery turned blocking off " +
+                        "to protect your connection/apps. Your " +
+                        "connection is normal.")
         }
         card.addView(
             text(
@@ -344,6 +354,73 @@ class MainActivity : Activity() {
                 13f, MUTED
             ).apply { setPadding(0, dp(10), 0, 0) }
         )
+
+        // First run: suggest a timed test on Balanced so Andrew can
+        // prove nothing breaks before committing. Auto-off is the
+        // recovery path, built in.
+        if (!store.hasEverEnabledBlocking &&
+            status != VpnStatus.ON && status != VpnStatus.STARTING
+        ) {
+            val test = card(content)
+            test.addView(
+                text("First time? Try test mode", 16f, TEXT, bold = true)
+            )
+            test.addView(
+                text(
+                    "Blocking turns on (Balanced, the safe default) " +
+                        "for 10 minutes, then turns itself off. " +
+                        "Use your apps normally. If anything breaks, " +
+                        "the notification's \"Turn off\" and \"Allow " +
+                        "last blocked\" buttons fix it instantly — " +
+                        "and automated recovery pauses GhostShield " +
+                        "by itself if DNS or blocking looks wrong.",
+                    14f, MUTED
+                )
+            )
+            test.addView(
+                button("Start 10-minute test (Balanced)") {
+                    if (store.profile != Profile.BALANCED) {
+                        store.profile = Profile.BALANCED
+                        store.applyProfileDefaults(Profile.BALANCED)
+                        checkerEngine = null
+                    }
+                    startBlocking(testMinutes = 10)
+                },
+                matchWidth(top = 8)
+            )
+        }
+
+        // Recently blocked quick-allowlist: when breakage is
+        // suspected, the culprit is usually in this short list.
+        val recent = store.recentBlockedDomains()
+            .filter { it !in store.allowlist() }
+            .take(5)
+        if (recent.isNotEmpty()) {
+            val recentCard = card(content)
+            recentCard.addView(
+                text(
+                    "Recently blocked — something broke?",
+                    16f, TEXT, bold = true
+                )
+            )
+            recentCard.addView(
+                text(
+                    "Tap a domain to allowlist it (never blocked " +
+                        "again). Newest first.",
+                    13f, MUTED
+                )
+            )
+            for (domain in recent) {
+                recentCard.addView(
+                    button("Allow $domain") {
+                        store.addToAllowlist(domain)
+                        onFilterConfigChanged()
+                        toast("$domain allowlisted")
+                    },
+                    matchWidth(top = 6)
+                )
+            }
+        }
 
         privateDnsMode()?.let { mode ->
             if (mode != "off") {
@@ -706,6 +783,142 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------- settings
 
+    /**
+     * Automated recovery, in plain language: what it does, what it
+     * last did, and the manual exits. Andrew's rule: GhostShield
+     * must not break his apps — if it might, it gets out of the way.
+     */
+    private fun renderRecoveryCard(content: LinearLayout) {
+        val recovery = card(content)
+        recovery.addView(
+            text("Automated recovery", 16f, TEXT, bold = true)
+        )
+        recovery.addView(
+            switchRow(
+                "Automated recovery\nGhostShield watches itself " +
+                    "and backs off before it can break your " +
+                    "connection or apps.",
+                store.automatedRecoveryEnabled
+            ) { on ->
+                store.automatedRecoveryEnabled = on
+                render()
+            }
+        )
+        recovery.addView(
+            text(
+                "What it does, automatically:\n" +
+                    "• Connection watchdog: checks about once a " +
+                    "minute that DNS still works. Repeated " +
+                    "failure → automatic retries → protection " +
+                    "pauses itself and tells you. It stays off " +
+                    "until you turn it back on.\n" +
+                    "• Crash-loop safe mode: if GhostShield " +
+                    "crashes repeatedly, it stays off (even " +
+                    "after reboot) with an explanation here, " +
+                    "instead of restart-looping.\n" +
+                    "• Unusual-blocking fallback: if an abnormal " +
+                    "share of lookups is suddenly blocked " +
+                    "(possible bad list update), it drops to " +
+                    "Balanced, or pauses if already there.\n" +
+                    "What it can't do: see inside an app. If one " +
+                    "feature needs one blocked domain, use " +
+                    "\"Allow last blocked\" in the notification " +
+                    "or the recently-blocked list on Home.",
+                13f, MUTED
+            )
+        )
+        if (store.safeMode) {
+            recovery.addView(
+                text(
+                    "Safe mode is ON: blocking stayed off after " +
+                        "repeated crashes. Turning blocking on " +
+                        "from Home clears safe mode.",
+                    14f, WARN, bold = true
+                ).apply { setPadding(0, dp(8), 0, 0) }
+            )
+        }
+        val events = store.recoveryEvents().takeLast(5).reversed()
+        if (events.isEmpty()) {
+            recovery.addView(
+                text(
+                    "No recovery events yet — GhostShield has " +
+                        "never had to back off.",
+                    13f, MUTED
+                ).apply { setPadding(0, dp(8), 0, 0) }
+            )
+        } else {
+            recovery.addView(
+                text(
+                    "Recent recovery events:",
+                    13f, TEXT, bold = true
+                ).apply { setPadding(0, dp(8), 0, 0) }
+            )
+            for (event in events) {
+                recovery.addView(
+                    text(
+                        "• ${event.type.label} — " +
+                            formatDateTime(event.atMillis),
+                        13f, MUTED
+                    )
+                )
+            }
+        }
+        val status = currentStatus()
+        if (status == VpnStatus.ON || status == VpnStatus.STARTING) {
+            recovery.addView(
+                button("Turn blocking off now") {
+                    GhostShieldVpnService.stop(this)
+                    VpnState.update(VpnStatus.OFF, null)
+                    render()
+                },
+                matchWidth(top = 8)
+            )
+        }
+        recovery.addView(
+            button("Reset to Balanced + clear custom blocks") {
+                AlertDialog.Builder(this)
+                    .setTitle("Reset to Balanced?")
+                    .setMessage(
+                        "Profile returns to Balanced (safe " +
+                            "default) and your custom block list " +
+                            "is cleared. Your allowlist and stats " +
+                            "are kept."
+                    )
+                    .setPositiveButton("Reset") { _, _ ->
+                        store.profile = Profile.BALANCED
+                        store.applyProfileDefaults(Profile.BALANCED)
+                        store.clearCustomBlocks()
+                        onFilterConfigChanged()
+                        toast("Back to Balanced")
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            },
+            matchWidth(top = 8)
+        )
+        recovery.addView(
+            text(
+                "Manual exits, always available:\n" +
+                    "• Notification → \"Turn off\"\n" +
+                    "• Android Settings → Network → VPN → " +
+                    "GhostShield → Disconnect\n" +
+                    "• Uninstall GhostShield: everything it did " +
+                    "is gone; it never changed other apps or " +
+                    "system settings.\n" +
+                    "• Private DNS: if you set it to Off for " +
+                    "GhostShield, you can set it back to " +
+                    "Automatic in network settings any time.",
+                13f, MUTED
+            ).apply { setPadding(0, dp(8), 0, 0) }
+        )
+        recovery.addView(
+            button("Open network settings") {
+                openPrivateDnsSettings()
+            },
+            matchWidth(top = 8)
+        )
+    }
+
     private fun renderSettings(content: LinearLayout) {
         val updates = card(content)
         updates.addView(text("List updates", 16f, TEXT, bold = true))
@@ -784,6 +997,8 @@ class MainActivity : Activity() {
             matchWidth(top = 8)
         )
 
+        renderRecoveryCard(content)
+
         val transparency = card(content)
         transparency.addView(
             text("Network transparency", 16f, TEXT, bold = true)
@@ -821,6 +1036,17 @@ class MainActivity : Activity() {
                     "If you picked the system default and it cannot " +
                     "be read, GhostShield falls back to Cloudflare " +
                     "1.1.1.1 and says so on the Home status line.",
+                12f, MUTED
+            ).apply { setPadding(0, dp(6), 0, 0) }
+        )
+        transparency.addView(
+            text(
+                "• Automated-recovery health check: while " +
+                    "blocking is on, GhostShield asks your " +
+                    "upstream resolver for example.com about " +
+                    "once a minute to prove DNS still works. " +
+                    "That's the only query GhostShield itself " +
+                    "generates.",
                 12f, MUTED
             ).apply { setPadding(0, dp(6), 0, 0) }
         )
@@ -908,13 +1134,17 @@ class MainActivity : Activity() {
         return VpnState.status
     }
 
-    private fun startBlocking() {
+    private fun startBlocking(testMinutes: Int = 0) {
         requestNotificationPermissionIfNeeded()
+        pendingTestMinutes = testMinutes
         val consent = VpnService.prepare(this)
         if (consent != null) {
             startActivityForResult(consent, REQUEST_VPN_CONSENT)
         } else {
-            GhostShieldVpnService.start(this)
+            GhostShieldVpnService.start(
+                this, userInitiated = true, testMinutes = testMinutes
+            )
+            pendingTestMinutes = 0
             render()
         }
     }

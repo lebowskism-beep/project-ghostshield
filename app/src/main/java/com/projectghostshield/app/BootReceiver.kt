@@ -26,6 +26,9 @@ class BootReceiver : BroadcastReceiver() {
         }
         val store = Store(context)
         if (!store.wasBlocking) return
+        // Automated recovery: safe mode (crash loop) stays off
+        // across reboots until the user re-enables in the app.
+        if (store.safeMode && store.automatedRecoveryEnabled) return
         if (VpnService.prepare(context) != null) {
             store.wasBlocking = false
             store.lastStatusNote =

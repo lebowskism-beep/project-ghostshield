@@ -118,5 +118,9 @@ enum class VpnStatus(val label: String) {
     STARTING("Starting…"),
     ON("Blocking"),
     REVOKED("Off — another VPN took over"),
-    ERROR("Off — filter stopped (fail-open)")
+    ERROR("Off — filter stopped (fail-open)"),
+
+    /** Automated recovery paused blocking to protect connectivity /
+     *  apps. Stays off until the user re-enables it. */
+    PAUSED("Paused itself — tap to turn back on")
 }

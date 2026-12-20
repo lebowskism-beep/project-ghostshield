@@ -64,6 +64,16 @@ class GhostShieldVpnService : VpnService() {
     private var lastNotificationMillis = 0L
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
+    // ---- automated recovery state (see Recovery.kt) ----
+    private val watchdog = Watchdog()
+    private val spikeMonitor = SpikeMonitor()
+    private val spikeLock = Any()
+    @Volatile private var nextHealthCheckAt = 0L
+    @Volatile private var testDeadlineMillis = 0L
+    /** True once this process has done the crash-marker check, so
+     *  repeat onStartCommand calls don't recount the same crash. */
+    private var crashCheckDoneInProcess = false
+
     // Bounded: a query flood (one misbehaving app can generate
     // thousands of lookups) must not exhaust threads/sockets.
     // Excess queries are dropped; resolvers retry, and blocked
@@ -91,6 +101,58 @@ class GhostShieldVpnService : VpnService() {
             stopBlocking(userInitiated = true)
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_ALLOW_LAST) {
+            allowLastBlocked()
+            return if (running) START_STICKY else START_NOT_STICKY
+        }
+        val userInitiated =
+            intent?.getBooleanExtra(EXTRA_USER_INITIATED, false) == true
+        val testMinutes =
+            intent?.getIntExtra(EXTRA_TEST_MINUTES, 0) ?: 0
+        val store = Store(this)
+
+        // Crash-loop / safe-mode gate. An explicit user start always
+        // wins (one-tap re-enable); automatic starts (boot, sticky
+        // restart, Always-on) must respect safe mode.
+        if (!crashCheckDoneInProcess) {
+            crashCheckDoneInProcess = true
+            if (store.sessionRunning) {
+                // Previous session never stopped cleanly.
+                store.sessionRunning = false
+                if (store.automatedRecoveryEnabled && !userInitiated) {
+                    val crashes = store.recordCrash(
+                        System.currentTimeMillis()
+                    )
+                    if (CrashLoop.isLooping(
+                            crashes, System.currentTimeMillis()
+                        )
+                    ) {
+                        enterSafeMode(store)
+                        return START_NOT_STICKY
+                    }
+                }
+            }
+        }
+        if (store.safeMode && !userInitiated) {
+            VpnState.update(
+                VpnStatus.PAUSED,
+                "Safe mode: GhostShield crashed repeatedly, so " +
+                    "blocking stayed off. Open the app to turn it " +
+                    "back on when you're ready."
+            )
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (userInitiated) {
+            // The user decided; clear the slate.
+            store.safeMode = false
+            store.clearCrashHistory()
+        }
+        testDeadlineMillis = if (testMinutes > 0) {
+            System.currentTimeMillis() + testMinutes * 60_000L
+        } else {
+            0L
+        }
         // Null intent = START_STICKY restart or Always-on VPN start:
         // (re)start blocking, which is what the user left configured.
         startForegroundWithNotification()
@@ -102,6 +164,44 @@ class GhostShieldVpnService : VpnService() {
                 .apply { isDaemon = true; start() }
         }
         return START_STICKY
+    }
+
+    /** Repeated abnormal terminations: stay off, say why, notify.
+     *  Never auto-restart into a loop. */
+    private fun enterSafeMode(store: Store) {
+        store.safeMode = true
+        store.wasBlocking = false
+        val note = "Safe mode: GhostShield stopped unexpectedly " +
+            "several times in a row, so blocking stayed off to " +
+            "protect your connection. Open GhostShield to turn " +
+            "blocking back on when you're ready — nothing else " +
+            "on your phone was changed."
+        store.lastStatusNote = note
+        store.logRecoveryEvent(
+            RecoveryEvent(
+                RecoveryEventType.SAFE_MODE,
+                System.currentTimeMillis(), note
+            )
+        )
+        VpnState.update(VpnStatus.PAUSED, note)
+        notifyRecovery(
+            "GhostShield safe mode",
+            "Blocking stayed off after repeated crashes. " +
+                "Tap to review and re-enable."
+        )
+        stopSelf()
+    }
+
+    /** Notification quick action: allowlist the most recent block
+     *  (the usual culprit when something just broke). */
+    private fun allowLastBlocked() {
+        val store = Store(this)
+        val domain = store.recentBlockedDomains().firstOrNull()
+            ?: store.stats().lastBlockedDomain ?: return
+        if (store.addToAllowlist(domain) != null) {
+            reloadEngine()
+        }
+        updateNotification(force = true)
     }
 
     override fun onRevoke() {
@@ -133,6 +233,9 @@ class GhostShieldVpnService : VpnService() {
 
     private fun runFilter(gen: Int) {
         val store = Store(this)
+        // Crash marker first: if this process dies anywhere below
+        // without a clean stop, the next start counts it.
+        store.sessionRunning = true
         try {
             if (prepare(this) != null) {
                 failOpen(gen,
@@ -177,9 +280,16 @@ class GhostShieldVpnService : VpnService() {
             tun = established
             tunOut = FileOutputStream(established.fileDescriptor)
             store.wasBlocking = true
+            store.hasEverEnabledBlocking = true
             store.lastStatusNote = null
+            watchdog.reset()
+            synchronized(spikeLock) { spikeMonitor.reset() }
+            nextHealthCheckAt =
+                System.currentTimeMillis() + HEALTH_CHECK_INTERVAL_MS
             VpnState.update(VpnStatus.ON, statusNote())
             updateNotification(force = true)
+            Thread({ recoveryLoop(gen) }, "ghostshield-recovery")
+                .apply { isDaemon = true; start() }
 
             val input = FileInputStream(established.fileDescriptor)
             val buffer = ByteArray(32767)
@@ -221,6 +331,13 @@ class GhostShieldVpnService : VpnService() {
         val currentEngine = engine ?: return
         for (qname in query.qnames) {
             val decision = currentEngine.decide(qname)
+            synchronized(spikeLock) {
+                spikeMonitor.record(
+                    decision.blocked,
+                    if (decision.blocked) qname else null,
+                    System.currentTimeMillis()
+                )
+            }
             if (decision.blocked) {
                 Store(this).recordBlock(
                     qname,
@@ -316,6 +433,10 @@ class GhostShieldVpnService : VpnService() {
         }
         running = false
         generation++
+        testDeadlineMillis = 0L
+        // Clean stop: not a crash. (A process kill never reaches
+        // here, which is exactly what the marker detects.)
+        Store(this).sessionRunning = false
         Store(this).flushStats()
         closeTun()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -331,6 +452,285 @@ class GhostShieldVpnService : VpnService() {
             }
             tun = null
             tunOut = null
+        }
+    }
+
+    // ------------------------------------------------- automated recovery
+
+    /**
+     * Recovery loop, one tick every [RECOVERY_TICK_MS] while this
+     * session runs: test-mode deadline, blocked-rate spike check,
+     * and the DNS watchdog. All guards respect the user's automated
+     * recovery toggle (test-mode auto-off is the user's own choice,
+     * so it always applies). Decisions come from Recovery.kt's pure
+     * state machines; this loop only does the Android parts.
+     */
+    private fun recoveryLoop(gen: Int) {
+        while (running && gen == generation) {
+            try {
+                Thread.sleep(RECOVERY_TICK_MS)
+            } catch (e: InterruptedException) {
+                return
+            }
+            if (!running || gen != generation) return
+            try {
+                recoveryTick(gen)
+            } catch (e: Throwable) {
+                // A recovery hiccup must never kill blocking; the
+                // fail-open path in runFilter still guards the TUN.
+            }
+        }
+    }
+
+    private fun recoveryTick(gen: Int) {
+        val now = System.currentTimeMillis()
+        val store = Store(this)
+
+        // Test mode: auto-off at the deadline the user picked.
+        val deadline = testDeadlineMillis
+        if (deadline > 0 && now >= deadline) {
+            testDeadlineMillis = 0L
+            val note = "Test mode finished — blocking turned " +
+                "itself off as planned. If nothing broke, turn " +
+                "blocking on for real from the app."
+            store.wasBlocking = false
+            store.lastStatusNote = note
+            store.logRecoveryEvent(
+                RecoveryEvent(
+                    RecoveryEventType.TEST_MODE_ENDED, now, note
+                )
+            )
+            VpnState.update(VpnStatus.OFF, note)
+            notifyRecovery("GhostShield test finished", note)
+            stopBlocking(userInitiated = false)
+            return
+        }
+
+        if (!store.automatedRecoveryEnabled) return
+
+        // Blocked-rate spike: bad list / too-aggressive profile.
+        val spiking = synchronized(spikeLock) {
+            spikeMonitor.isSpiking(now)
+        }
+        if (spiking) {
+            synchronized(spikeLock) { spikeMonitor.reset() }
+            onBlockedSpike(gen, store, now)
+            return
+        }
+
+        // DNS watchdog.
+        if (now < nextHealthCheckAt) return
+        val healthy = dnsHealthCheck() ?: run {
+            // Network itself is down/unvalidated (airplane mode,
+            // no signal, captive portal): not GhostShield's fault,
+            // never count it. Check again next interval.
+            nextHealthCheckAt = now + HEALTH_CHECK_INTERVAL_MS
+            return
+        }
+        val decision = watchdog.onCheckResult(healthy)
+        when (decision.action) {
+            WatchdogAction.NONE -> {
+                nextHealthCheckAt = now + HEALTH_CHECK_INTERVAL_MS
+            }
+            WatchdogAction.SELF_HEAL -> {
+                // Re-resolve upstream + rebuild filter in place.
+                val (upstream, description) = resolveUpstream()
+                upstreamAddress = upstream
+                upstreamDescription = description
+                reloadEngine()
+                nextHealthCheckAt = now + decision.backoffMillis +
+                    HEALTH_CHECK_INTERVAL_MS
+            }
+            WatchdogAction.PAUSE -> pauseForRecovery(
+                gen, store,
+                RecoveryEventType.WATCHDOG_PAUSED,
+                "Protection paused itself — connection problem. " +
+                    "DNS checks kept failing even after automatic " +
+                    "retries, so GhostShield turned blocking off " +
+                    "and your connection is back to normal. Turn " +
+                    "blocking back on in the app when you're ready."
+            )
+        }
+    }
+
+    /** Spike fallback: drop to Balanced, or pause if already there.
+     *  Protecting Andrew's apps beats protecting the profile. */
+    private fun onBlockedSpike(gen: Int, store: Store, now: Long) {
+        if (store.profile != Profile.BALANCED) {
+            store.profile = Profile.BALANCED
+            store.applyProfileDefaults(Profile.BALANCED)
+            val note = "GhostShield dropped itself to Balanced: " +
+                "an unusual share of lookups was being blocked " +
+                "(possible bad list update or too-aggressive " +
+                "profile). Blocking continues on Balanced; " +
+                "change profile in Lists if you want it back."
+            store.lastStatusNote = note
+            store.logRecoveryEvent(
+                RecoveryEvent(
+                    RecoveryEventType.SPIKE_DROPPED_TO_BALANCED,
+                    now, note
+                )
+            )
+            reloadEngine()
+            VpnState.update(VpnStatus.ON, note)
+            notifyRecovery("GhostShield eased off to Balanced", note)
+        } else {
+            pauseForRecovery(
+                gen, store,
+                RecoveryEventType.SPIKE_PAUSED,
+                "Protection paused itself — unusual blocking. " +
+                    "Even on Balanced, an abnormal share of " +
+                    "lookups was being blocked (possible bad " +
+                    "list update), so GhostShield turned " +
+                    "blocking off to protect your apps. Your " +
+                    "connection is normal; turn blocking back " +
+                    "on in the app when you're ready."
+            )
+        }
+    }
+
+    /** Fail-open pause by automated recovery: loud status, log,
+     *  notification, and stays off until the user re-enables. */
+    private fun pauseForRecovery(
+        gen: Int,
+        store: Store,
+        type: RecoveryEventType,
+        note: String
+    ) {
+        if (gen != generation) return
+        store.wasBlocking = false
+        store.lastStatusNote = note
+        store.logRecoveryEvent(
+            RecoveryEvent(type, System.currentTimeMillis(), note)
+        )
+        VpnState.update(VpnStatus.PAUSED, note)
+        notifyRecovery("GhostShield paused itself", note)
+        stopBlocking(userInitiated = false)
+    }
+
+    /**
+     * One DNS health check: resolve a known-good domain through the
+     * chosen upstream (protect()-ed, bypassing our own TUN) and
+     * confirm a real answer, and confirm our own filter would not
+     * block that domain. Returns null when the underlying network
+     * is not validated — offline is not a GhostShield failure.
+     * The check query (example.com, ~once a minute) goes to the
+     * user's chosen upstream like any allowed query; disclosed in
+     * the network-transparency list and README.
+     */
+    private fun dnsHealthCheck(): Boolean? {
+        if (!hasValidatedNetwork()) return null
+        val currentEngine = engine ?: return false
+        if (currentEngine.decide(HEALTH_CHECK_DOMAIN).blocked) {
+            return false
+        }
+        val upstream = upstreamAddress ?: return false
+        val txid = (System.nanoTime() and 0xFFFF).toInt()
+        val queryBytes = DnsPacket.buildQuery(
+            HEALTH_CHECK_DOMAIN, txid
+        ) ?: return false
+        var socket: DatagramSocket? = null
+        return try {
+            socket = DatagramSocket()
+            protect(socket)
+            socket.connect(upstream, 53)
+            socket.soTimeout = HEALTH_CHECK_TIMEOUT_MS
+            socket.send(
+                DatagramPacket(
+                    queryBytes, queryBytes.size, upstream, 53
+                )
+            )
+            val buffer = ByteArray(2048)
+            val response = DatagramPacket(buffer, buffer.size)
+            socket.receive(response)
+            val data = response.data.copyOf(response.length)
+            // QR set, txid echoes, NOERROR, at least one answer.
+            data.size >= 12 &&
+                ((data[0].toInt() and 0xFF) shl 8 or
+                    (data[1].toInt() and 0xFF)) == txid &&
+                (data[2].toInt() and 0x80) != 0 &&
+                DnsPacket.responseCode(data) == 0 &&
+                DnsPacket.answerCount(data) >= 1
+        } catch (e: Exception) {
+            false
+        } finally {
+            socket?.close()
+        }
+    }
+
+    private fun hasValidatedNetwork(): Boolean {
+        return try {
+            val cm = getSystemService(ConnectivityManager::class.java)
+                ?: return false
+            @Suppress("DEPRECATION")
+            cm.allNetworks.any { network ->
+                val caps = cm.getNetworkCapabilities(network)
+                caps != null &&
+                    !caps.hasTransport(
+                        NetworkCapabilities.TRANSPORT_VPN
+                    ) &&
+                    caps.hasCapability(
+                        NetworkCapabilities.NET_CAPABILITY_INTERNET
+                    ) &&
+                    caps.hasCapability(
+                        NetworkCapabilities.NET_CAPABILITY_VALIDATED
+                    )
+            }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** Heads-up notification for recovery events (separate from the
+     *  ongoing blocking notification, which goes away on pause). */
+    private fun notifyRecovery(title: String, text: String) {
+        try {
+            val manager =
+                getSystemService(NotificationManager::class.java)
+                    ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        RECOVERY_CHANNEL_ID,
+                        "GhostShield automated recovery",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    ).apply {
+                        description =
+                            "Tells you when GhostShield pauses or " +
+                                "eases off by itself to protect " +
+                                "your connection or apps."
+                        setShowBadge(false)
+                    }
+                )
+            }
+            val openIntent = PendingIntent.getActivity(
+                this, 2,
+                Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+            val builder =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    Notification.Builder(this, RECOVERY_CHANNEL_ID)
+                } else {
+                    @Suppress("DEPRECATION")
+                    Notification.Builder(this)
+                }
+            manager.notify(
+                RECOVERY_NOTIFICATION_ID,
+                builder
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setStyle(
+                        Notification.BigTextStyle().bigText(text)
+                    )
+                    .setSmallIcon(android.R.drawable.ic_lock_lock)
+                    .setContentIntent(openIntent)
+                    .setAutoCancel(true)
+                    .setVisibility(Notification.VISIBILITY_PRIVATE)
+                    .build()
+            )
+        } catch (e: Exception) {
+            // Notification is informational; status/log already set.
         }
     }
 
@@ -544,6 +944,12 @@ class GhostShieldVpnService : VpnService() {
                 .setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE
         )
+        val allowLastIntent = PendingIntent.getService(
+            this, 3,
+            Intent(this, GhostShieldVpnService::class.java)
+                .setAction(ACTION_ALLOW_LAST),
+            PendingIntent.FLAG_IMMUTABLE
+        )
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
@@ -559,9 +965,17 @@ class GhostShieldVpnService : VpnService() {
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
+            // Panic/off always reachable without opening the app,
+            // plus one-tap allowlist for the most recent block —
+            // the usual culprit when something just broke.
             .addAction(
                 Notification.Action.Builder(
-                    null, "Stop", stopIntent
+                    null, "Turn off", stopIntent
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    null, "Allow last blocked", allowLastIntent
                 ).build()
             )
             .build()
@@ -570,6 +984,10 @@ class GhostShieldVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.projectghostshield.app.START"
         const val ACTION_STOP = "com.projectghostshield.app.STOP"
+        const val ACTION_ALLOW_LAST =
+            "com.projectghostshield.app.ALLOW_LAST"
+        private const val EXTRA_USER_INITIATED = "user_initiated"
+        private const val EXTRA_TEST_MINUTES = "test_minutes"
         private const val VIRTUAL_DNS_V4 = "10.0.0.2"
         private const val VIRTUAL_DNS_V6 = "fd00::2"
         private const val FALLBACK_UPSTREAM = "1.1.1.1"
@@ -578,13 +996,31 @@ class GhostShieldVpnService : VpnService() {
         private const val MAX_QUEUED_QUERIES = 512
         private const val NOTIFICATION_ID = 1001
         private const val CHANNEL_ID = "ghostshield_blocking"
+        private const val RECOVERY_NOTIFICATION_ID = 1002
+        private const val RECOVERY_CHANNEL_ID = "ghostshield_recovery"
+        private const val RECOVERY_TICK_MS = 15_000L
+        private const val HEALTH_CHECK_INTERVAL_MS = 60_000L
+        private const val HEALTH_CHECK_TIMEOUT_MS = 3_000
+        private const val HEALTH_CHECK_DOMAIN = "example.com"
 
         @Volatile
         private var instance: GhostShieldVpnService? = null
 
-        fun start(context: Context) {
+        /**
+         * Start blocking. [userInitiated] must be true only for an
+         * explicit tap in the app — it clears safe mode. Boot/sticky
+         * restarts pass false and respect automated recovery.
+         * [testMinutes] > 0 = test mode: auto-off after that long.
+         */
+        fun start(
+            context: Context,
+            userInitiated: Boolean = false,
+            testMinutes: Int = 0
+        ) {
             val intent = Intent(context, GhostShieldVpnService::class.java)
                 .setAction(ACTION_START)
+                .putExtra(EXTRA_USER_INITIATED, userInitiated)
+                .putExtra(EXTRA_TEST_MINUTES, testMinutes)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {

@@ -92,6 +92,116 @@ class Store(context: Context) {
         get() = prefs.getString(KEY_STATUS_NOTE, null)
         set(value) = prefs.edit().putString(KEY_STATUS_NOTE, value).apply()
 
+    // ------------------------------------------------ automated recovery
+
+    /** Automated recovery (watchdog / crash-loop safe mode / spike
+     *  fallback). Default ON — Andrew's rule is that GhostShield
+     *  gets out of the way by itself rather than breaking apps.
+     *  Turning it off disables the guards, never the off switch. */
+    var automatedRecoveryEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_RECOVERY, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_RECOVERY, value).apply()
+
+    /** Crash-loop safe mode: blocking stays off across reboots and
+     *  app launches until the user explicitly re-enables it. */
+    var safeMode: Boolean
+        get() = prefs.getBoolean(KEY_SAFE_MODE, false)
+        set(value) {
+            // commit(): safe mode must survive an abrupt kill.
+            prefs.edit().putBoolean(KEY_SAFE_MODE, value).commit()
+        }
+
+    /** Session marker for crash detection: set (committed) when the
+     *  VPN session starts, cleared on every clean stop. Still set in
+     *  a fresh process = previous session ended abnormally. */
+    var sessionRunning: Boolean
+        get() = prefs.getBoolean(KEY_SESSION_RUNNING, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SESSION_RUNNING, value).commit()
+        }
+
+    fun crashTimestamps(): List<Long> {
+        val raw = prefs.getString(KEY_CRASH_TIMES, null) ?: return emptyList()
+        return raw.split(',').mapNotNull { it.toLongOrNull() }
+    }
+
+    fun recordCrash(now: Long): List<Long> {
+        val pruned = CrashLoop.prune(crashTimestamps() + now, now)
+        prefs.edit()
+            .putString(KEY_CRASH_TIMES, pruned.joinToString(","))
+            .commit()
+        return pruned
+    }
+
+    fun clearCrashHistory() {
+        prefs.edit().remove(KEY_CRASH_TIMES).commit()
+    }
+
+    /** True once the user has ever turned blocking on; drives the
+     *  first-run test-mode suggestion on Home. */
+    var hasEverEnabledBlocking: Boolean
+        get() = prefs.getBoolean(KEY_EVER_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_EVER_ENABLED, value).apply()
+
+    fun logRecoveryEvent(event: RecoveryEvent) {
+        val events = (recoveryEvents() + event)
+            .takeLast(MAX_RECOVERY_EVENTS)
+        val array = JSONArray()
+        for (e in events) {
+            array.put(
+                JSONObject()
+                    .put("type", e.type.name)
+                    .put("at", e.atMillis)
+                    .put("detail", e.detail)
+            )
+        }
+        prefs.edit().putString(KEY_RECOVERY_LOG, array.toString()).apply()
+    }
+
+    /** Oldest first. Corrupt entries are skipped, never fatal. */
+    fun recoveryEvents(): List<RecoveryEvent> {
+        val raw = prefs.getString(KEY_RECOVERY_LOG, null)
+            ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { i ->
+                val obj = array.optJSONObject(i) ?: return@mapNotNull null
+                val type = try {
+                    RecoveryEventType.valueOf(obj.optString("type"))
+                } catch (e: Exception) {
+                    return@mapNotNull null
+                }
+                RecoveryEvent(
+                    type,
+                    obj.optLong("at", 0L),
+                    obj.optString("detail")
+                )
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    fun lastRecoveryEvent(): RecoveryEvent? = recoveryEvents().lastOrNull()
+
+    /** Recently blocked distinct domains, newest first, for the
+     *  "something broke?" quick-allowlist on Home. Capped small. */
+    fun recentBlockedDomains(): List<String> =
+        stringList(KEY_RECENT_BLOCKED)
+
+    private fun noteRecentBlocked(domain: String) {
+        val current = (listOf(domain) +
+            stringList(KEY_RECENT_BLOCKED).filter { it != domain })
+            .take(MAX_RECENT_BLOCKED)
+        prefs.edit()
+            .putString(KEY_RECENT_BLOCKED, JSONArray(current).toString())
+            .apply()
+    }
+
+    fun clearCustomBlocks() {
+        prefs.edit().remove(KEY_CUSTOM_BLOCKS).apply()
+    }
+
     // ------------------------------------------------- allow / custom lists
 
     fun allowlist(): List<String> = stringList(KEY_ALLOWLIST)
@@ -156,6 +266,7 @@ class Store(context: Context) {
             rollDayIfNeeded()
             todayCount++
             totalCount++
+            if (domain != lastBlockedDomain) noteRecentBlocked(domain)
             lastBlockedDomain = domain
             lastBlockedMillis = System.currentTimeMillis()
             bump(topDomains, domain, MAX_TOP_ENTRIES)
@@ -431,6 +542,15 @@ class Store(context: Context) {
         private const val KEY_TODAY_SOURCES = "today_sources"
         private const val KEY_LAST_DOMAIN = "last_blocked_domain"
         private const val KEY_LAST_MILLIS = "last_blocked_millis"
+        private const val KEY_AUTO_RECOVERY = "automated_recovery"
+        private const val KEY_SAFE_MODE = "safe_mode"
+        private const val KEY_SESSION_RUNNING = "session_running"
+        private const val KEY_CRASH_TIMES = "crash_timestamps"
+        private const val KEY_EVER_ENABLED = "ever_enabled_blocking"
+        private const val KEY_RECOVERY_LOG = "recovery_log"
+        private const val KEY_RECENT_BLOCKED = "recent_blocked"
+        private const val MAX_RECOVERY_EVENTS = 20
+        private const val MAX_RECENT_BLOCKED = 10
         private const val MAX_TOP_ENTRIES = 200
         private const val MAX_OWNERS = 50
         private const val MAX_LIST_ENTRIES = 5000
